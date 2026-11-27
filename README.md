@@ -295,6 +295,12 @@ worker remains confined to the intent it claimed.
   </details>
 - **Task categories, templates, relations and archives** for repeatable engagements.
 
+### Web3 and mobile assessments
+
+ARTEX ships optional, scope-first playbooks for smart-contract reviews (`web3-audit`) and Android/iOS app assessments (`mobile-app-audit`). Assign the relevant skill to the agent in **System → Agents** before starting a task. For mobile artifacts, the `rea` MCP can provide static package and binary analysis when configured and visible to that agent.
+
+These playbooks guide the agent; they do not add chain-aware enforcement or install specialist tools automatically. Confirm the exact chain/address or app identifier in the current program scope, check which tools are actually available, and keep Web3 writes in local simulations. Use ARTEX's human-reviewed installation flow only for supported tool sources. Do not send transactions to live contracts or bypass mobile protections unless the program explicitly allows the exact action.
+
 ### Platform
 
 - **LLM profiles with failover**: Anthropic, OpenAI, OpenAI-compatible relays and keyless Ollama;
