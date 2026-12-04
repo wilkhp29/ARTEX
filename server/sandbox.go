@@ -30,9 +30,26 @@ func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
 	if !ok {
 		return
 	}
+	wasPersistentlyPaused := task.lifecycleSnapshot().Paused
 	log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, runnerErr)
-	if _, err := s.applyTaskControlWithCause(task, "pause", agent.AbortSandboxUnavailable); err != nil {
-		log.Printf("[sandbox] task %s pause: %v", taskID, err)
+	_, controlErr := s.applyTaskControlWithCause(task, "pause", agent.AbortSandboxUnavailable)
+	if controlErr != nil {
+		log.Printf("[sandbox] task %s pause: %v", taskID, controlErr)
+	}
+	shouldRecord := !wasPersistentlyPaused
+	if controlErr != nil && task.lifecycleSnapshot().Paused {
+		// Another pause (usually a concurrent sandbox callback) won the race.
+		shouldRecord = false
+	}
+	if shouldRecord && task.Store != nil {
+		_, err := task.Store.AppendActivity(db.Activity{
+			Kind:    "system",
+			IsError: true,
+			Summary: "Sandbox runner unavailable: task paused; restore the runner, then resume this task. No local fallback was used.",
+		})
+		if err != nil {
+			log.Printf("[sandbox] task %s could not persist runner-unavailable activity: %v", taskID, err)
+		}
 	}
 }
 

@@ -96,13 +96,14 @@ func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
 // (re)installed at runtime (LLM configured from the UI); the loops always run
 // but idle until an LLM is set.
 type Engine struct {
-	statefulGuardOnce sync.Once
-	statefulGuard     *intercept.StatefulTargetGuard
-	sandboxClient     SandboxClient
-	sandboxMode       string
-	sandboxDataDir    string
-	m                 *Manager
-	debounce          time.Duration
+	statefulGuardOnce         sync.Once
+	statefulGuard             *intercept.StatefulTargetGuard
+	sandboxClient             SandboxClient
+	sandboxMode               string
+	sandboxDataDir            string
+	sandboxUnavailableHandler func(taskID string, err error)
+	m                         *Manager
+	debounce                  time.Duration
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
@@ -196,6 +197,31 @@ func (e *Engine) SetSandbox(client SandboxClient, mode, dataDir string) {
 	e.sandboxClient = client
 	e.sandboxMode = mode
 	e.sandboxDataDir = dataDir
+}
+
+// SetSandboxUnavailableHandler installs the server lifecycle transition used
+// when Run's health preflight refuses a task. The callback is invoked
+// asynchronously because Run may be called while task admission holds concMu.
+func (e *Engine) SetSandboxUnavailableHandler(handler func(taskID string, err error)) {
+	e.sandboxUnavailableHandler = handler
+}
+
+func (e *Engine) refuseSandboxStart(t *Task, err error) {
+	if t == nil {
+		return
+	}
+	e.paused.Store(t.ID, true)
+	if e.sandboxUnavailableHandler != nil {
+		go e.sandboxUnavailableHandler(t.ID, err)
+		return
+	}
+	if t.Store != nil {
+		_, _ = t.Store.AppendActivity(db.Activity{
+			Kind:    "system",
+			IsError: true,
+			Summary: "sandbox runner unavailable (ARTEX_SANDBOX=required): task paused, no local fallback",
+		})
+	}
 }
 
 func (e *Engine) killSandboxTask(taskID string) {
@@ -931,25 +957,30 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	// A repeated Run only nudges the existing loops. Do not let a later runner
+	// outage turn an already-admitted task into a new bootstrap failure.
+	if e.Started(t.ID) {
+		if !e.IsDeleting(t.ID) {
+			t.Notify()
+		}
+		return
+	}
 	if e.sandboxMode == sandbox.ModeRequired {
 		if e.sandboxClient == nil {
-			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (ARTEX_SANDBOX=required)", t.ID)
-			e.paused.Store(t.ID, true)
+			err := fmt.Errorf("%w: runner client unavailable (ARTEX_SANDBOX=required)", sandbox.ErrRunnerUnavailable)
+			log.Printf("[sandbox] refusing to start task %s: %v", t.ID, err)
+			e.refuseSandboxStart(t, err)
 			return
 		}
 		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		h, err := e.sandboxClient.Health(hctx)
 		cancel()
 		if err != nil || !h.OK || !h.Docker {
-			log.Printf("[sandbox] refusing to start task %s: runner unavailable (err=%v ok=%v docker=%v)", t.ID, err, h.OK, h.Docker)
-			e.paused.Store(t.ID, true)
-			if t.Store != nil {
-				_, _ = t.Store.AppendActivity(db.Activity{
-					Kind:    "system",
-					IsError: true,
-					Summary: "sandbox runner unavailable (ARTEX_SANDBOX=required): task paused, no local fallback",
-				})
+			if err == nil {
+				err = sandbox.ErrDockerUnavailable
 			}
+			log.Printf("[sandbox] refusing to start task %s: runner unavailable (err=%v ok=%v docker=%v)", t.ID, err, h.OK, h.Docker)
+			e.refuseSandboxStart(t, err)
 			return
 		}
 	} else if e.sandboxMode == sandbox.ModeOff && t.Store != nil {

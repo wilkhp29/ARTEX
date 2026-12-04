@@ -8,8 +8,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func TestCreateGoalsNilTask(t *testing.T) {
@@ -128,6 +130,113 @@ func TestStartTaskEngineFailsTaskOnPlainTextDecomposer(t *testing.T) {
 	}
 	if !foundErrAct {
 		t.Fatalf("expected error activity describing goal decomposition failure, got %+v", acts)
+	}
+}
+
+func TestStartTaskEnginePersistsSandboxPauseBeforeCallingLLM(t *testing.T) {
+	skipWithoutDSN(t)
+	var (
+		mu    sync.Mutex
+		calls int
+	)
+	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "chatcmpl-test", "object": "chat.completion", "model": "mock-local",
+			"choices": []map[string]any{{
+				"index":         0,
+				"message":       map[string]any{"role": "assistant", "content": `set_goals({"goals":[{"text":"Audit lab target"}]})`},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 12, "total_tokens": 32},
+		})
+	}))
+	defer mockOpenAI.Close()
+
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+
+	runner := &stubSandboxClient{healthEr: sandbox.ErrRunnerUnavailable}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir, WithSandbox(runner, sandbox.ModeRequired))
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	profileID, err := m.pg.SaveProfile(&db.LLMProfile{
+		Name: "sandbox-preflight-test", Format: "openai", BaseURL: mockOpenAI.URL + "/v1",
+		Model: "mock-local", APIKey: "test-key", Streaming: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.pg.DeleteProfile(profileID) })
+	task, err := m.CreateTaskWithOptions("sandbox preflight", "Audit lab target", db.TaskCreateOptions{LLMProfileIDs: []int64{profileID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+
+	s.startTaskEngine(task)
+	mu.Lock()
+	initialCalls := calls
+	mu.Unlock()
+	if initialCalls != 0 {
+		t.Fatalf("runner failure reached LLM before sandbox recovery: calls=%d", initialCalls)
+	}
+	stored, err := m.pg.GetTask(mustTaskID(t, task.ID))
+	if err != nil || stored == nil || !stored.Paused || stored.Queued {
+		t.Fatalf("sandbox refusal did not persist a non-queued pause: task=%+v err=%v", stored, err)
+	}
+	goals, err := task.Store.ListByKind(db.KindGoal, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(goals) != 0 {
+		t.Fatalf("sandbox refusal decomposed goals before execution was safe: got %d goals", len(goals))
+	}
+	activities, _, err := task.Store.ActivityList(nil, 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSandboxError := false
+	for _, activity := range activities {
+		if activity.IsError && strings.Contains(strings.ToLower(activity.Summary), "sandbox runner unavailable") {
+			foundSandboxError = true
+		}
+	}
+	if !foundSandboxError {
+		t.Fatal("sandbox refusal did not produce a visible error activity")
+	}
+
+	runner.mu.Lock()
+	runner.health = sandbox.HealthResponse{OK: true, Docker: true}
+	runner.healthEr = nil
+	runner.mu.Unlock()
+	if _, err := s.applyTaskControl(task, "resume"); err != nil {
+		t.Fatalf("resume after runner recovery: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		resumedCalls := calls
+		mu.Unlock()
+		if resumedCalls > 0 || task.lifecycleSnapshot().Status == "failed" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	resumedCalls := calls
+	mu.Unlock()
+	if resumedCalls == 0 {
+		t.Fatal("task did not retry bootstrap after explicit resume and runner recovery")
 	}
 }
 

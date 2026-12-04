@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -95,6 +97,61 @@ func TestSandboxFailurePersistsPauseAndCanResume(t *testing.T) {
 	stored, err = m.pg.GetTask(mustTaskID(t, task.ID))
 	if err != nil || stored == nil || stored.Paused {
 		t.Fatalf("resume not persisted: %+v %v", stored, err)
+	}
+}
+
+func TestEngineRunSandboxPreflightPersistsPause(t *testing.T) {
+	m, s, task := newSandboxPauseTestTask(t)
+	runner := &stubSandboxClient{healthEr: sandbox.ErrRunnerUnavailable}
+	s.sandboxMode = sandbox.ModeRequired
+	s.sandboxClient = runner
+	s.engine.SetSandbox(runner, sandbox.ModeRequired, m.dir)
+	s.engine.SetSandboxUnavailableHandler(s.pauseTaskForSandboxFailure)
+
+	s.engine.Run(s.ctx, task)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !task.lifecycleSnapshot().Paused {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !task.lifecycleSnapshot().Paused || !s.engine.IsPaused(task.ID) {
+		t.Fatalf("unavailable runner did not pause task: lifecycle=%+v enginePaused=%v", task.lifecycleSnapshot(), s.engine.IsPaused(task.ID))
+	}
+	stored, err := m.pg.GetTask(mustTaskID(t, task.ID))
+	if err != nil || stored == nil || !stored.Paused || stored.Queued {
+		t.Fatalf("Engine.Run refusal was not durably paused: task=%+v err=%v", stored, err)
+	}
+	if len(runner.execs) != 0 {
+		t.Fatalf("runner preflight failure attempted execution: %+v", runner.execs)
+	}
+	activities, _, err := task.Store.ActivityList(nil, 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, activity := range activities {
+		if activity.IsError && strings.Contains(activity.Summary, "Sandbox runner unavailable") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("Engine.Run refusal did not persist a visible sandbox error")
+	}
+}
+
+func TestEngineRunDoesNotRecheckSandboxForAdmittedTask(t *testing.T) {
+	m, s, task := newSandboxPauseTestTask(t)
+	runner := &stubSandboxClient{healthEr: sandbox.ErrRunnerUnavailable}
+	s.sandboxMode = sandbox.ModeRequired
+	s.engine.SetSandbox(runner, sandbox.ModeRequired, m.dir)
+	s.engine.SetSandboxUnavailableHandler(s.pauseTaskForSandboxFailure)
+	s.engine.started.Store(task.ID, true)
+
+	s.engine.Run(s.ctx, task)
+	if s.engine.IsPaused(task.ID) || task.lifecycleSnapshot().Paused {
+		t.Fatalf("repeated Run changed an already-admitted task: lifecycle=%+v enginePaused=%v", task.lifecycleSnapshot(), s.engine.IsPaused(task.ID))
+	}
+	if runner.healthEr == nil {
+		t.Fatal("test fixture did not keep the runner unavailable")
 	}
 }
 

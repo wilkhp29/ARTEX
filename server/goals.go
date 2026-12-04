@@ -54,6 +54,15 @@ func (s *Server) startTaskEngine(t *Task) {
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
+	// Goal decomposition can invoke the configured LLM. Check the mandatory
+	// sandbox first so an unavailable runner never allows model-driven bootstrap
+	// work to begin before execution has a safe runtime.
+	if err := s.checkSandboxReady(ctx); err != nil {
+		if ctx.Err() == nil && !s.engine.IsDeleting(t.ID) {
+			s.pauseTaskForSandboxFailure(t.ID, err)
+		}
+		return
+	}
 	s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
 		Summary: "round 0 goal decomposition"})
 	goals, err := s.createGoals(ctx, t, func(r db.Activity) {
