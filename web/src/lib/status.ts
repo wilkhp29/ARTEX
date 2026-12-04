@@ -79,6 +79,7 @@ const finding: Record<string, StatusMeta> = {
 
 const engine: Record<string, StatusMeta> = {
   exploring: { label: t("Exploring"), tone: "blue" },
+  queued: { label: t("Queued"), tone: "amber" },
   paused: { label: t("Paused"), tone: "amber" },
   stalled: { label: t("Stalled"), tone: "red" },
   idle: { label: t("Idle"), tone: "neutral" },

@@ -139,6 +139,12 @@ func (s *Server) admitTask(t *Task, mode string) (queued bool, err error) {
 // checked under the same scheduler lock as admission so a concurrent pause,
 // dequeue or FIFO promotion cannot leave database and Engine state divergent.
 func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
+	// A resume is an explicit request to run now. Fail before changing pause or
+	// queue state when the mandatory runner cannot accept work; the caller can
+	// show the infrastructure error and retry after restoring the runner.
+	if err := s.checkSandboxReady(s.ctx); err != nil {
+		return false, err
+	}
 	return s.admitTaskWhen(t, "resume", true, false)
 }
 

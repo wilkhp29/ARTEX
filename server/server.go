@@ -33,6 +33,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -1245,9 +1246,13 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	last := s.engine.LastActivity(t.ID)
-	paused := s.engine.IsPaused(t.ID)
+	lifecycle := t.lifecycleSnapshot()
+	queued := lifecycle.Queued
+	// Queue admission uses Engine.Pause as an execution barrier. That internal
+	// barrier must not be reported as an operator pause to the UI.
+	paused := lifecycle.Paused || (!queued && s.engine.IsPaused(t.ID))
 	activeCalls := s.engine.ActiveLLMCalls(t.ID)
-	running := s.engine.ReadyFor(t) && s.engine.Started(t.ID) && !paused
+	running := s.engine.ReadyFor(t) && s.engine.Started(t.ID) && !paused && !queued
 	// A live event-driven engine with no work is healthy idle. Only a persisted
 	// running intent without any corresponding LLM call can be considered stalled.
 	stalled := running && activeCalls == 0 && inFlight > 0 && last > 0 && time.Now().Unix()-last > 120
@@ -1255,6 +1260,8 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	// engine_mode follows the spec enum (exploring|paused|stalled|idle).
 	engineMode := "idle"
 	switch {
+	case queued:
+		engineMode = "queued"
 	case paused:
 		engineMode = "paused"
 	case stalled:
@@ -1268,6 +1275,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		"id": t.ID, "description": t.Description, "goal": t.Goal,
 		"running":       running,
 		"paused":        paused,
+		"queued":        queued,
 		"engine_mode":   engineMode,
 		"in_flight":     inFlight,
 		"llm_in_flight": activeCalls,
@@ -1394,7 +1402,11 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.applyTaskControl(t, req.Action)
 	if err != nil {
-		writeErr(w, 409, err.Error())
+		status := http.StatusConflict
+		if sandbox.IsUnavailable(err) {
+			status = http.StatusServiceUnavailable
+		}
+		writeErr(w, status, err.Error())
 		return
 	}
 	writeJSON(w, 200, result)

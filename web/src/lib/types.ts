@@ -2,7 +2,7 @@
 // Derived from the functional spec (section 7: key data shapes).
 
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
-export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
+export type EngineMode = "exploring" | "queued" | "paused" | "stalled" | "idle";
 
 export interface BountyCredentialsStatus {
   hackerone_configured: boolean;

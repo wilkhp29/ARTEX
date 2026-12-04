@@ -11,14 +11,14 @@ import type { InterceptPendingSummary, LLMProfile, Task } from "@/lib/types";
 export type TaskDetailTask = {
   /** Null until the first successful load. */
   task: Task | null;
-  /** Engine pause state; updated by polling and optimistically by the pause/resume button. */
+  /** Operator-visible pause state; the admission queue's execution barrier is not a task pause. */
   paused: boolean;
   /** True once the first load settled (success or failure). */
   loaded: boolean;
 };
 
 /** Requests in flight, used to disable their buttons. */
-type TaskDetailRequest = "archive" | "resumePlanning";
+type TaskDetailRequest = "archive" | "resumePlanning" | "taskControl";
 
 export type TaskDetailState = {
   detail: TaskDetailTask;
@@ -38,7 +38,7 @@ export const initialTaskDetailState: TaskDetailState = {
   detail: { task: null, paused: false, loaded: false },
   pendingSummary: { total: 0, agents: [] },
   profiles: [],
-  requests: createRequests(["archive", "resumePlanning"]),
+  requests: createRequests(["archive", "resumePlanning", "taskControl"]),
 };
 
 export function taskDetailReducer(state: TaskDetailState, action: TaskDetailAction): TaskDetailState {

@@ -175,6 +175,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
         <Button
           size="sm"
           variant={exhausted ? "destructive" : "outline"}
+          className="shrink-0"
           aria-label={t("View or switch the task LLM config")}
           title={currentTitle}
         >
@@ -251,6 +252,7 @@ function TaskDetailInner() {
   const interceptPendingCount = pendingSummary.total;
   const archiving = state.requests.archive.pending;
   const resumingPlanning = state.requests.resumePlanning.pending;
+  const controllingTask = state.requests.taskControl.pending;
 
   React.useEffect(() => {
     api
@@ -321,14 +323,18 @@ function TaskDetailInner() {
   }, [load]);
 
   async function togglePause() {
-    if (task && ["done", "failed", "timeout"].includes(task.status)) return;
+    if (!task || ["done", "failed", "timeout"].includes(task.status) || controllingTask) return;
     const next = !paused;
+    dispatch({ type: "request/started", key: "taskControl" });
     try {
       await api.controlTask(id, next ? "pause" : "resume");
       dispatch({ type: "detailChanged", patch: { paused: next } });
       toast.success(next ? t("Exploration paused") : t("Exploration resumed"));
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
+    } finally {
+      dispatch({ type: "request/finished", key: "taskControl" });
+      load();
     }
   }
 
@@ -435,80 +441,98 @@ function TaskDetailInner() {
     <Tabs value={tab} onValueChange={setTab} className="flex flex-1 flex-col gap-0">
       {/* Top fixed area */}
       <header className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <SidebarTrigger className="-ml-1" />
           <Button asChild variant="ghost" size="icon" className="size-7">
             <Link href="/function/tasks">
               <ArrowLeftIcon />
             </Link>
           </Button>
-          <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={task.name || task.description}>
-            {task.name || task.description}
-          </h1>
-          <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline">
-            {task.id}
-          </code>
-          <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
-          <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
-          <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
-          {planning && (
-            <>
+          <h1 className="min-w-0 flex-1 break-words font-semibold text-sm">{task.name || task.description}</h1>
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 lg:contents">
+            <code className="hidden shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline">
+              {task.id}
+            </code>
+            <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
+            <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+            <StatusBadge
+              className="shrink-0"
+              domain={terminal ? "task" : "engine"}
+              value={terminal ? task.status : engineMode}
+              dot
+            />
+            {planning && (
+              <>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex shrink-0">
+                      <StatusBadge domain="planning" value={planning.state} dot />
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-sm break-words">{planning.reason}</TooltipContent>
+                </Tooltip>
+                {/* A paused task has the normal resume in the control button. */}
+                {!paused && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0"
+                    onClick={() => void resumePlanning()}
+                    disabled={resumingPlanning}
+                  >
+                    {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
+                    {t("Resume planning")}
+                  </Button>
+                )}
+              </>
+            )}
+            {canArchive ? (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{t("Archive task #{id}?", { id: task.id })}</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      {t(
+                        'The task graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the "Archived" tab of the task list.',
+                      )}
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => void archiveTask()}>{t("Confirm archive")}</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            ) : (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <span className="inline-flex">
-                    <StatusBadge domain="planning" value={planning.state} dot />
-                  </span>
+                  <span className="inline-flex shrink-0">{archiveTrigger}</span>
                 </TooltipTrigger>
-                <TooltipContent className="max-w-sm break-words">{planning.reason}</TooltipContent>
+                <TooltipContent>{archiveDisabledReason}</TooltipContent>
               </Tooltip>
-              {/* A paused task has the normal resume in the control button. */}
-              {!paused && (
-                <Button size="sm" variant="outline" onClick={() => void resumePlanning()} disabled={resumingPlanning}>
-                  {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
-                  {t("Resume planning")}
-                </Button>
-              )}
-            </>
-          )}
-          {canArchive ? (
-            <AlertDialog>
-              <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>{t("Archive task #{id}?", { id: task.id })}</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    {t(
-                      'The task graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the "Archived" tab of the task list.',
-                    )}
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => void archiveTask()}>{t("Confirm archive")}</AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-          ) : (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex">{archiveTrigger}</span>
-              </TooltipTrigger>
-              <TooltipContent>{archiveDisabledReason}</TooltipContent>
-            </Tooltip>
-          )}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void extendTaskTimeout(900)}
-            disabled={terminal}
-            title={t("Extend task timeout by 15 minutes")}
-          >
-            {t("+15m")}
-          </Button>
-          <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
-            {controlIcon}
-            {controlLabel}
-          </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              onClick={() => void extendTaskTimeout(900)}
+              disabled={terminal}
+              title={t("Extend task timeout by 15 minutes")}
+            >
+              {t("+15m")}
+            </Button>
+            <Button
+              size="sm"
+              variant={controlVariant}
+              className="shrink-0"
+              onClick={togglePause}
+              disabled={terminal || controllingTask}
+            >
+              {controllingTask ? <Spinner data-icon="inline-start" /> : controlIcon}
+              {controlLabel}
+            </Button>
+          </div>
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
         {/* Tabs */}
